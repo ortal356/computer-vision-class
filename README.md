@@ -8,6 +8,7 @@
 | [PaperclipCounter](PaperclipCounter) | Otsu 反向二值化 + 闭运算 + 轮廓检测，统计回形针数量 | 13 个回形针 |
 | [HoleCounter](HoleCounter) | 高斯滤波 + Canny + 霍夫圆变换，识别圆形孔 | 4 个孔 |
 | [LineDetect](LineDetect) | Canny + HoughLines，检测两条长边和五条轮廓线 | 2 条 / 5 条线 |
+| [Deskew](Deskew) | 阈值/颜色分割 + minAreaRect + 仿射旋转，摆正歪斜图片 | 2 张摆正图 |
 
 ## 运行方式
 
