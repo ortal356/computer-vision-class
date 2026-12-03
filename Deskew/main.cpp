@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -151,6 +152,104 @@ cv::Mat blueBookMask(const cv::Mat& image)
     return mask;
 }
 
+// Repair each newly exposed region using an undistorted patch from the desk.
+// Candidate offsets are scored along the visible outer boundary.
+cv::Mat repairDesk(const cv::Mat& image, const cv::Mat& cleanup,
+                   const cv::Mat& placedBook)
+{
+    cv::Mat exposed, notBook;
+    cv::bitwise_not(placedBook, notBook);
+    cv::bitwise_and(cleanup, notBook, exposed);
+    cv::Mat result;
+    cv::inpaint(image, cleanup, result, 7, cv::INPAINT_TELEA);
+    const int tileSize = 160;
+    for (int top = 0; top < image.rows; top += tileSize)
+    {
+      for (int left = 0; left < image.cols; left += tileSize)
+      {
+        const cv::Rect tile(left, top, std::min(tileSize, image.cols - left),
+                            std::min(tileSize, image.rows - top));
+        cv::Mat region = cv::Mat::zeros(exposed.size(), CV_8U);
+        exposed(tile).copyTo(region(tile));
+        if (cv::countNonZero(region) < 100)
+            continue;
+        cv::dilate(region, region, cv::getStructuringElement(
+            cv::MORPH_ELLIPSE, cv::Size(9, 9)));
+        cv::bitwise_and(region, notBook, region);
+        cv::Mat expanded, boundary;
+        cv::dilate(region, expanded, cv::getStructuringElement(
+            cv::MORPH_ELLIPSE, cv::Size(21, 21)));
+        boundary = (expanded != 0) & (region == 0) & (placedBook == 0);
+
+        std::vector<cv::Point> pixels, edge;
+        cv::findNonZero(region, pixels);
+        cv::findNonZero(boundary, edge);
+        if (pixels.empty() || edge.size() < 20)
+            continue;
+        const cv::Rect bounds = cv::boundingRect(pixels);
+        double bestScore = std::numeric_limits<double>::max();
+        cv::Point bestOffset;
+        bool found = false;
+        for (int dy = -image.rows / 2; dy <= image.rows / 2; dy += 20)
+        {
+            for (int dx = -image.cols / 2; dx <= image.cols / 2; dx += 20)
+            {
+                const cv::Rect sourceBounds = bounds + cv::Point(dx, dy);
+                if ((sourceBounds & cv::Rect(0, 0, image.cols, image.rows)) != sourceBounds)
+                    continue;
+                bool valid = true;
+                for (std::size_t i = 0; i < pixels.size(); i += 4)
+                {
+                    if (cleanup.at<uchar>(pixels[i] + cv::Point(dx, dy)))
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (!valid)
+                    continue;
+                double score = 0.0;
+                int samples = 0;
+                for (std::size_t i = 0; i < edge.size(); i += 3)
+                {
+                    const cv::Point p = edge[i];
+                    const cv::Point q = p + cv::Point(dx, dy);
+                    if (q.x < 0 || q.y < 0 || q.x >= image.cols ||
+                        q.y >= image.rows || cleanup.at<uchar>(q))
+                        continue;
+                    const cv::Vec3b a = result.at<cv::Vec3b>(p);
+                    const cv::Vec3b b = image.at<cv::Vec3b>(q);
+                    for (int channel = 0; channel < 3; ++channel)
+                    {
+                        const double difference = double(a[channel]) - b[channel];
+                        score += difference * difference;
+                    }
+                    ++samples;
+                }
+                if (samples >= 20 && score / samples < bestScore)
+                {
+                    bestScore = score / samples;
+                    bestOffset = cv::Point(dx, dy);
+                    found = true;
+                }
+            }
+        }
+        if (!found)
+            continue;
+        cv::Mat shifted;
+        const cv::Mat transform = (cv::Mat_<double>(2, 3) <<
+            1, 0, -bestOffset.x, 0, 1, -bestOffset.y);
+        cv::warpAffine(image, shifted, transform, image.size(), cv::INTER_LINEAR,
+                       cv::BORDER_REFLECT);
+        cv::seamlessClone(shifted, result, region,
+                          cv::Point(bounds.x + bounds.width / 2,
+                                    bounds.y + bounds.height / 2),
+                          result, cv::NORMAL_CLONE);
+      }
+    }
+    return result;
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -214,16 +313,47 @@ int main(int argc, char* argv[])
         std::cerr << "No book contour found\n";
         return 1;
     }
-    const double bookAngle =
-        correctionAngle(cv::minAreaRect(bookContour));
+    std::vector<cv::Point> hull;
+    cv::convexHull(bookContour, hull);
+    const cv::RotatedRect bookRect = cv::minAreaRect(hull);
+    const double bookAngle = correctionAngle(bookRect);
+    cv::Mat fullMask = cv::Mat::zeros(book.size(), CV_8U);
+    cv::fillConvexPoly(fullMask, hull, cv::Scalar(255));
+    cv::Mat cleanup;
+    cv::dilate(fullMask, cleanup, cv::getStructuringElement(
+        cv::MORPH_ELLIPSE, cv::Size(121, 121)));
 
-    cv::Mat bookRotated =
-        rotateExpand(book, bookAngle, cv::BORDER_REPLICATE);
+    const cv::Mat rotation = cv::getRotationMatrix2D(
+        bookRect.center, bookAngle, 1.0);
+    cv::Mat rotatedBook, rotatedMask;
+    cv::warpAffine(book, rotatedBook, rotation, book.size(),
+                   cv::INTER_LINEAR, cv::BORDER_CONSTANT);
+    cv::warpAffine(fullMask, rotatedMask, rotation, book.size(),
+                   cv::INTER_LINEAR, cv::BORDER_CONSTANT);
+    cv::Mat hardMask;
+    cv::threshold(rotatedMask, hardMask, 127, 255, cv::THRESH_BINARY);
+    cv::Mat desk = repairDesk(book, cleanup, hardMask);
 
-    // Center-crop back to the original size. The whole crop is made of real
-    // wooden background pixels, so the background is not stretched at all.
-    const cv::Rect crop = centeredCropRect(bookRotated.size(), book.size());
-    const cv::Mat bookResult = bookRotated(crop).clone();
+    // A soft contact shadow follows the new position, not the old book.
+    cv::Mat shadow;
+    const cv::Mat shadowShift = (cv::Mat_<double>(2, 3) << 1, 0, -18, 0, 1, 12);
+    cv::warpAffine(hardMask, shadow, shadowShift, book.size());
+    cv::GaussianBlur(shadow, shadow, cv::Size(0, 0), 13.0);
+    cv::Mat bookResult = desk.clone();
+    for (int y = 0; y < book.rows; ++y)
+    {
+        for (int x = 0; x < book.cols; ++x)
+        {
+            const float alpha = rotatedMask.at<uchar>(y, x) / 255.0f;
+            const float shade = 1.0f - 0.48f * shadow.at<uchar>(y, x) / 255.0f;
+            const cv::Vec3b foreground = rotatedBook.at<cv::Vec3b>(y, x);
+            const cv::Vec3b background = desk.at<cv::Vec3b>(y, x);
+            cv::Vec3b& destination = bookResult.at<cv::Vec3b>(y, x);
+            for (int channel = 0; channel < 3; ++channel)
+                destination[channel] = cv::saturate_cast<uchar>(
+                    alpha * foreground[channel] + (1 - alpha) * shade * background[channel]);
+        }
+    }
 
     const fs::path outputDirectory = "output";
     fs::create_directories(outputDirectory);
@@ -231,7 +361,9 @@ int main(int argc, char* argv[])
         writeImage(outputDirectory / "01_photo_mask.png", photoMask) &&
         writeImage(outputDirectory / "02_photo_deskew.png", photoResult) &&
         writeImage(outputDirectory / "03_book_mask.png", bookMask) &&
-        writeImage(outputDirectory / "04_book_deskew.png", bookResult);
+        writeImage(outputDirectory / "04_book_deskew.png", bookResult) &&
+        writeImage(outputDirectory / "05_book_cleanup_mask.png", cleanup) &&
+        writeImage(outputDirectory / "06_book_repaired_desk.png", desk);
 
     if (!ok)
     {
@@ -241,7 +373,7 @@ int main(int argc, char* argv[])
 
     std::cout << "Photo skew angle: " << photoAngle << " deg\n"
               << "Book skew angle:  " << bookAngle << " deg\n"
-              << "Saved 4 images to output/\n";
+              << "Saved 6 images to output/\n";
 
     if (showWindows)
     {
