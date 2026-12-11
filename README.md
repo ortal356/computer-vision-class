@@ -9,6 +9,7 @@
 | [HoleCounter](HoleCounter) | 高斯滤波 + Canny + 霍夫圆变换，识别圆形孔 | 4 个孔 |
 | [LineDetect](LineDetect) | Canny + HoughLines，检测两条长边和五条轮廓线 | 2 条 / 5 条线 |
 | [Deskew](Deskew) | 阈值/颜色分割 + minAreaRect + 仿射旋转，摆正歪斜图片 | 2 张摆正图 |
+| [Week11Enhancement](Week11Enhancement) | Gamma 校正、三通道直方图均衡和欠曝光图片文字增强 | 逐像素与查表结果一致，显示隐藏文字 |
 
 ## 运行方式
 
