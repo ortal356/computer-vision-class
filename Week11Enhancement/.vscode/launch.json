@@ -1,0 +1,14 @@
+{
+    "version": "0.2.0",
+    "configurations": [{
+        "name": "Week 11 exercises",
+        "type": "cppvsdbg",
+        "request": "launch",
+        "program": "${workspaceFolder}/build/Debug/Week11Enhancement.exe",
+        "cwd": "${workspaceFolder}",
+        "args": [],
+        "console": "integratedTerminal",
+        "stopAtEntry": false,
+        "preLaunchTask": "OpenCV: build Week11Enhancement"
+    }]
+}
