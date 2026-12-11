@@ -96,27 +96,35 @@ void selfTest()
     }
     if (cv::norm(values, gammaPixel(values, 1.0), cv::NORM_INF) != 0)
         throw std::runtime_error("Gamma 1 should preserve input");
+    cv::Mat reversed, half;
+    cv::flip(values, reversed, 1);
+    values.convertTo(half, CV_8U, 0.5);
+    const std::vector<cv::Mat> inputChannels{values, reversed, half};
     cv::Mat color;
-    cv::merge(std::vector<cv::Mat>{values, values, values}, color);
+    cv::merge(inputChannels, color);
     if (cv::norm(gammaPixel(color, 0.2), gammaLookup(color, 0.2),
                  cv::NORM_INF) != 0)
         throw std::runtime_error("Color gamma methods do not agree");
     const cv::Mat equalized = equalizeBgr(color);
     std::vector<cv::Mat> channels;
     cv::split(equalized, channels);
-    cv::Mat expected;
-    cv::equalizeHist(values, expected);
-    for (const cv::Mat& channel : channels)
-        if (cv::norm(channel, expected, cv::NORM_INF) != 0)
+    for (std::size_t i = 0; i < channels.size(); ++i)
+    {
+        cv::Mat expected;
+        cv::equalizeHist(inputChannels[i], expected);
+        if (cv::norm(channels[i], expected, cv::NORM_INF) != 0)
             throw std::runtime_error("BGR equalization test failed");
+    }
 }
 
 int main(int argc, char* argv[])
 {
     try
     {
-        fs::path inputPath = "assets/hidden.jpg";
-        double gamma = 0.15;
+        fs::path inputPath = "assets/face_comparison.png";
+        const fs::path hiddenPath = "assets/hidden.jpg";
+        double gamma = 0.5;
+        const double hiddenGamma = 0.15;
         bool show = true;
         for (int i = 1; i < argc; ++i)
         {
@@ -139,41 +147,47 @@ int main(int argc, char* argv[])
         selfTest();
         const cv::Mat image = readImage(inputPath);
         if (image.empty()) throw std::runtime_error("Cannot read input image");
+        const cv::Mat hiddenImage = readImage(hiddenPath);
+        if (hiddenImage.empty()) throw std::runtime_error("Cannot read hidden-text image");
 
         const cv::Mat pixelResult = gammaPixel(image, gamma);
         const cv::Mat lutResult = gammaLookup(image, gamma);
         const double maxDifference = cv::norm(pixelResult, lutResult, cv::NORM_INF);
         if (maxDifference != 0) throw std::runtime_error("Gamma methods differ");
         const cv::Mat equalized = equalizeBgr(image);
+        const cv::Mat hiddenResult = gammaLookup(hiddenImage, hiddenGamma);
 
         const fs::path output = "output";
         fs::create_directories(output);
         saveImage(output / "01_gamma_pixel.png", pixelResult);
         saveImage(output / "02_gamma_lut.png", lutResult);
         saveImage(output / "03_equalized_bgr.png", equalized);
-        saveImage(output / "04_hidden_revealed.png", lutResult);
-        if (inputPath == fs::path("assets/hidden.jpg") &&
-            image.cols >= 1200 && image.rows >= 350)
+        saveImage(output / "04_hidden_revealed.png", hiddenResult);
+        if (hiddenImage.cols >= 1200 && hiddenImage.rows >= 350)
         {
             cv::Mat zoomed;
-            cv::resize(lutResult(cv::Rect(850, 235, 350, 115)),
+            cv::resize(hiddenResult(cv::Rect(850, 235, 350, 115)),
                        zoomed, {}, 2.0, 2.0, cv::INTER_CUBIC);
             saveImage(output / "05_hidden_text_zoom.png", zoomed);
         }
-        std::cout << "Self-tests passed. Gamma: " << gamma
+        std::cout << "Self-tests passed. Face gamma: " << gamma
+                  << "\nHidden-image gamma: " << hiddenGamma
                   << "\nPixel vs LUT maximum difference: " << maxDifference
                   << "\nSaved results to output/.\n";
 
         if (show)
         {
-            cv::Mat originalPreview, gammaPreview, equalizedPreview;
+            cv::Mat originalPreview, gammaPreview, equalizedPreview, hiddenPreview;
             const double scale = std::min(1.0, 800.0 / image.cols);
             cv::resize(image, originalPreview, {}, scale, scale);
             cv::resize(lutResult, gammaPreview, {}, scale, scale);
             cv::resize(equalized, equalizedPreview, {}, scale, scale);
-            cv::imshow("Original", originalPreview);
-            cv::imshow("Gamma correction", gammaPreview);
-            cv::imshow("BGR equalization", equalizedPreview);
+            const double hiddenScale = std::min(1.0, 800.0 / hiddenImage.cols);
+            cv::resize(hiddenResult, hiddenPreview, {}, hiddenScale, hiddenScale);
+            cv::imshow("Exercise 1 and 2 - source", originalPreview);
+            cv::imshow("Exercise 1 - gamma", gammaPreview);
+            cv::imshow("Exercise 2 - BGR equalization", equalizedPreview);
+            cv::imshow("Exercise 3 - hidden text", hiddenPreview);
             cv::waitKey(0);
         }
         return 0;
